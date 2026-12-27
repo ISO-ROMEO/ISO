@@ -1,19 +1,29 @@
 name: Test my app (RDP over Tailscale)
 
 on:
-  workflow_dispatch:   # manual run only
+  workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   test:
     runs-on: windows-latest
-    timeout-minutes: 360   # 6 hours (GitHub's maximum)
+    timeout-minutes: 360
 
     steps:
       - name: Get the app files
         uses: actions/checkout@v5
+
+      - name: Restore data and create Firefox shortcut
+        id: restore
+        shell: pwsh
+        run: |
+          $data = "C:\Users\Public\Desktop\data"
+          New-Item -ItemType Directory -Force "$data\firefox" | Out-Null
+          if (Test-Path data) { Copy-Item "data\*" $data -Recurse -Force }
+          Set-Content "$data\firefox\user.js" 'user_pref("browser.startup.page", 3);'
+          Set-Content "C:\Users\Public\Desktop\MyFirefox.bat" 'start "" "C:\Program Files\Mozilla Firefox\firefox.exe" -no-remote -profile "C:\Users\Public\Desktop\data\firefox"'
 
       - name: Copy app to the Desktop
         shell: pwsh
@@ -22,20 +32,43 @@ jobs:
       - name: Set runneradmin password and enable RDP
         shell: pwsh
         run: |
-          $pass = ConvertTo-SecureString 'Taha@202620' -AsPlainText -Force
+          $pass = ConvertTo-SecureString 'Eslam2010#' -AsPlainText -Force
           Set-LocalUser -Name "runneradmin" -Password $pass
           Set-ItemProperty 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -Name fDenyTSConnections -Value 0
           Enable-NetFirewallRule -DisplayGroup "Remote Desktop"
 
       - name: Connect Tailscale
+        id: ts
+        continue-on-error: true
         uses: tailscale/github-action@v4
         with:
-          authkey: tskey-auth-kT1zmmAapi11CNTRL-a7YAW3s92VgoKUm7HHXXVgB5EhoBDAKqJ
+          authkey: tskey-auth-kpF3TfKQoQ11CNTRL-9RBJkXuiJbBmC1W5U4JfaBuwNfyr7V64
+
+      - name: Retry Tailscale once
+        if: steps.ts.outcome == 'failure'
+        uses: tailscale/github-action@v4
+        with:
+          authkey: tskey-auth-kpF3TfKQoQ11CNTRL-9RBJkXuiJbBmC1W5U4JfaBuwNfyr7V64
 
       - name: Show connection info and keep alive
         shell: pwsh
         run: |
           Write-Host "IP: $(tailscale ip -4)"
           Write-Host "User: runneradmin"
-          Write-Host "Cancel the workflow when you are done."
-          Start-Sleep -Seconds 21000   # about 5h50m
+          Start-Sleep -Seconds 20700
+
+      - name: Save data folder
+        if: always() && steps.restore.outcome == 'success'
+        shell: pwsh
+        run: |
+          Stop-Process -Name firefox -Force -ErrorAction SilentlyContinue
+          Start-Sleep -Seconds 5
+          $src = "C:\Users\Public\Desktop\data"
+          Remove-Item "$src\firefox\cache2","$src\firefox\parent.lock" -Recurse -Force -ErrorAction SilentlyContinue
+          Remove-Item data -Recurse -Force -ErrorAction SilentlyContinue
+          Copy-Item $src data -Recurse -Force
+          git config user.name "github-actions"
+          git config user.email "github-actions@github.com"
+          git add -A data
+          git diff --cached --quiet
+          if ($LASTEXITCODE -ne 0) { git commit -m "Save data"; git pull --rebase; git push }
